@@ -1,0 +1,29 @@
+name: Build webOS Lite
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install webOS CLI
+        run: npm install --global @webos-tools/cli@3.2.6
+      - name: Package app
+        run: |
+          mkdir -p dist
+          ares-package --outdir dist webos-lite
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mega-webos-lite-ipk
+          path: dist/*.ipk
+          if-no-files-found: error
+          retention-days: 14

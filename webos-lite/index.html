@@ -1,0 +1,45 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <meta name="format-detection" content="telephone=no">
+  <title>MEGA Lite</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="app">
+    <header class="topbar">
+      <h1>MEGA Lite</h1>
+      <button id="logout" class="secondary hidden" type="button">Sign out</button>
+    </header>
+    <div id="notice" class="notice" role="status" aria-live="polite"></div>
+    <section id="signin" class="panel">
+      <h2>Connect your MEGA drive</h2>
+      <p>Pair this TV with your phone. The pairing key stays in the URL fragment and is never sent to the pairing service.</p>
+      <div class="pair-codes">
+        <div><canvas id="pairQr" width="240" height="240"></canvas><p>Scan to pair this TV</p></div>
+        <div><canvas id="registerQr" width="200" height="200"></canvas><p>Create a MEGA account</p></div>
+      </div>
+      <label for="pairTopic">Pairing topic</label>
+      <input id="pairTopic" type="text" readonly>
+      <button id="refreshPair" type="button">Create new pairing code</button>
+      <p class="hint">Pairing codes expire after five minutes. Only pair on a trusted network.</p>
+    </section>
+    <section id="drive" class="panel hidden">
+      <div class="crumbs"><button id="up" type="button">Up</button><span id="path">Drive</span></div>
+      <ul id="items" class="items" role="listbox" aria-label="MEGA files"></ul>
+      <div id="preview" class="preview hidden">
+        <img id="photo" alt="" class="hidden">
+        <video id="video" controls class="hidden"></video>
+        <audio id="audio" controls class="hidden"></audio>
+        <button id="playCloud" class="hidden" type="button">Play in Cloud (PPSSPP)</button>
+        <canvas id="cloudScreen" class="hidden" width="960" height="544"></canvas>
+        <div id="cloudControls" class="hidden">Use the TV remote or a connected gamepad. Press Back to return.</div>
+      </div>
+    </section>
+  </main>
+  <script src="qr.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
