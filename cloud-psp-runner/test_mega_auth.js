@@ -62,7 +62,7 @@ async function loginUsingFixture(version, fixture) {
     const originalFetch = globalThis.fetch;
     let sawAuthentication = false;
     globalThis.fetch = async function (url, options) {
-        assert.match(url, /^https:\/\/g\.api\.mega\.co\.nz\/cs\?id=\d+&ak=9gETCbhB$/);
+        assert.match(url, /^https:\/\/g\.api\.mega\.co\.nz\/cs\?id=\d+&v=2&lang=en&domain=mega\.nz&wcv=0$/);
         assert.equal(options.method, "POST");
         assert.equal(Object.prototype.hasOwnProperty.call(options, "headers"), false);
         const action = JSON.parse(options.body)[0];
@@ -116,7 +116,7 @@ async function loginUsingLegacyBrowser(version, fixture) {
     function XMLHttpRequest() {}
     XMLHttpRequest.prototype.open = function (method, url) {
         assert.equal(method, "POST");
-        assert.match(url, /^https:\/\/g\.api\.mega\.co\.nz\/cs\?id=\d+&ak=9gETCbhB$/);
+        assert.match(url, /^https:\/\/g\.api\.mega\.co\.nz\/cs\?id=\d+&v=2&lang=en&domain=mega\.nz&wcv=0$/);
     };
     XMLHttpRequest.prototype.setRequestHeader = function () {
         assert.fail("MEGA requests must not set custom headers");
@@ -155,6 +155,85 @@ async function loginUsingLegacyBrowser(version, fixture) {
     assert.equal(result.masterKey, base64url(fixture.masterKey));
 }
 
+async function testHashcashFetchRetry() {
+    const originalFetch = globalThis.fetch;
+    const token = crypto.randomBytes(48);
+    let calls = 0;
+    globalThis.fetch = async function (url, options) {
+        calls++;
+        assert.match(url, /^https:\/\/g\.api\.mega\.co\.nz\/cs\?id=\d+&v=2&lang=en&domain=mega\.nz&wcv=0$/);
+        assert.equal(options.method, "POST");
+        if (calls === 1) {
+            assert.equal(Object.prototype.hasOwnProperty.call(options, "headers"), false);
+            return {
+                status: 402,
+                headers: { get: function (name) {
+                    assert.equal(name, "X-Hashcash");
+                    return "1:255:reserved:" + base64url(token);
+                } }
+            };
+        }
+        assert.match(options.headers["X-Hashcash"], /^1:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/);
+        return { status: 200, ok: true, json: async function () { return [{ ok: true }]; } };
+    };
+    try {
+        const result = await megaAuth.request({ a: "test" });
+        assert.deepEqual(result, { ok: true });
+        assert.equal(calls, 2);
+    }
+    finally { globalThis.fetch = originalFetch; }
+}
+
+async function testHashcashLegacyXhrRetry() {
+    const token = crypto.randomBytes(48);
+    let calls = 0;
+    function XMLHttpRequest() { this.headers = {}; }
+    XMLHttpRequest.prototype.open = function (method, url) {
+        assert.equal(method, "POST");
+        assert.match(url, /^https:\/\/g\.api\.mega\.co\.nz\/cs\?id=\d+&v=2&lang=en&domain=mega\.nz&wcv=0$/);
+    };
+    XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+        assert.equal(name, "X-Hashcash");
+        this.headers[name] = value;
+    };
+    XMLHttpRequest.prototype.getResponseHeader = function (name) {
+        assert.equal(name, "X-Hashcash");
+        return "1:255:reserved:" + base64url(token);
+    };
+    XMLHttpRequest.prototype.send = function () {
+        const xhr = this;
+        calls++;
+        setTimeout(function () {
+            xhr.status = calls === 1 ? 402 : 200;
+            xhr.readyState = 4;
+            xhr.responseText = JSON.stringify([{ ok: true }]);
+            xhr.onreadystatechange();
+        }, 0);
+    };
+    const context = {
+        BigInt: undefined,
+        Uint8Array: Uint8Array,
+        Uint32Array: Uint32Array,
+        ArrayBuffer: ArrayBuffer,
+        Promise: Promise,
+        Math: Math,
+        Date: Date,
+        JSON: JSON,
+        escape: escape,
+        encodeURIComponent: encodeURIComponent,
+        decodeURIComponent: decodeURIComponent,
+        setTimeout: setTimeout,
+        crypto: crypto.webcrypto,
+        XMLHttpRequest: XMLHttpRequest,
+        btoa: function (value) { return Buffer.from(value, "binary").toString("base64"); },
+        atob: function (value) { return Buffer.from(value, "base64").toString("binary"); }
+    };
+    vm.runInNewContext(fs.readFileSync(require.resolve("../webos-lite/mega-auth.js"), "utf8"), context);
+    const result = await context.MegaLiteAuth.request({ a: "test" });
+    assert.equal(result.ok, true);
+    assert.equal(calls, 2);
+}
+
 async function main() {
     const hex = function (value) { return new Uint8Array(value.match(/../g).map(function (byte) { return parseInt(byte, 16); })); };
     assert.equal(
@@ -165,6 +244,23 @@ async function main() {
         "69c4e0d86a7b0430d8cdb78070b4c55a"
     );
     assert.equal(Buffer.from(megaAuth._test.legacyPasswordKey("password")).toString("hex"), "640339725e6ebd13a25f0052129f7cb1");
+    const challengeToken = crypto.randomBytes(48);
+    const proof = await megaAuth._test.hashcashProof("1:255:reserved:" + base64url(challengeToken));
+    const proofFields = proof.split(":");
+    assert.equal(proofFields.length, 3);
+    assert.equal(proofFields[0], "1");
+    assert.equal(proofFields[1], base64url(challengeToken));
+    const proofPrefix = fromBase64url(proofFields[2]);
+    assert.equal(proofPrefix.length, 4);
+    const proofBuffer = Buffer.alloc(4 + 262144 * 48);
+    proofPrefix.copy(proofBuffer);
+    for (let offset = 4; offset < proofBuffer.length; offset += 48) {
+        challengeToken.copy(proofBuffer, offset);
+    }
+    const proofHash = crypto.createHash("sha256").update(proofBuffer).digest();
+    assert.ok(proofHash.readUInt32BE(0) <= (((255 & 63) << 1) + 1) * 16777216);
+    await testHashcashFetchRetry();
+    await testHashcashLegacyXhrRetry();
 
     const rsa = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
     const jwk = rsa.privateKey.export({ format: "jwk" });

@@ -1,8 +1,6 @@
 (function () {
     "use strict";
 
-    var api = "https://g.api.mega.co.nz/cs";
-    var appKey = "9gETCbhB";
     var state = {
         topic: "", key: "", sid: "", masterKey: "", path: [], nodes: [], root: null, currentNode: null, selected: 0,
         pairingTimer: null, pairSocket: null, streamSocket: null, audioContext: null, audioAt: 0,
@@ -15,26 +13,6 @@
     function message(text, kind) {
         $("notice").className = "notice" + (kind ? " " + kind : "");
         $("notice").textContent = text || "";
-    }
-
-    function request(url, options, callback) {
-        var xhr = new XMLHttpRequest();
-        xhr.open(options.method || "GET", url, true);
-        xhr.timeout = options.timeout || 20000;
-        if (options.headers) {
-            Object.keys(options.headers).forEach(function (name) { xhr.setRequestHeader(name, options.headers[name]); });
-        }
-        xhr.onreadystatechange = function () {
-            if (xhr.readyState !== 4) { return; }
-            if (xhr.status < 200 || xhr.status >= 300) {
-                callback(new Error("Request failed (" + xhr.status + ")"));
-                return;
-            }
-            callback(null, xhr.responseText);
-        };
-        xhr.onerror = function () { callback(new Error("Network connection failed")); };
-        xhr.ontimeout = function () { callback(new Error("The request timed out")); };
-        xhr.send(options.body || null);
     }
 
     function randomBytes(size) {
@@ -54,6 +32,12 @@
     }
 
     function beginPairing() {
+        if (!$("pairTopic") || !$("pairQr") || !window.MegaLiteQR) {
+            $("phonePairPanel").classList.add("hidden");
+            $("tvLoginPanel").classList.remove("hidden");
+            message("Phone pairing is unavailable in this build. Sign in on the TV instead.", "error");
+            return;
+        }
         var topicBytes = randomBytes(12);
         var keyBytes = randomBytes(16);
         if (state.pairSocket) { state.pairSocket.close(); state.pairSocket = null; }
@@ -62,7 +46,7 @@
         $("tvLoginPanel").classList.add("hidden");
         $("phonePairPanel").classList.remove("hidden");
         $("pairTopic").value = state.topic;
-        var url = "https://anandjhaji7134-dev.github.io/webclient/pair.html#topic=" +
+        var url = "https://anandjhaji7134-dev.github.io/webclient/webos-lite/pair.html#topic=" +
             encodeURIComponent(state.topic) + "&key=" + encodeURIComponent(state.key);
         window.MegaLiteQR.draw($("pairQr"), url);
         window.MegaLiteQR.draw($("registerQr"), "https://mega.nz/register");
@@ -172,21 +156,6 @@
         });
     }
 
-    function decryptPair(value) {
-        var payload;
-        if (!window.crypto || !window.crypto.subtle) {
-            throw new Error("Secure pairing is not supported by this TV browser.");
-        }
-        payload = bytesFromBase64(value);
-        return window.crypto.subtle.importKey("raw", bytesFromBase64(state.key), "AES-GCM", false, ["decrypt"])
-            .then(function (key) {
-                return window.crypto.subtle.decrypt({ name: "AES-GCM", iv: payload.slice(0, 12) }, key, payload.slice(12));
-            })
-            .then(function (plain) {
-                return JSON.parse(decodeURIComponent(escape(String.fromCharCode.apply(null, new Uint8Array(plain)))));
-            });
-    }
-
     function listenForPair() {
         if (!window.WebSocket) {
             message("This TV browser does not support secure pairing over WebSocket.", "error");
@@ -212,6 +181,21 @@
         socket.onclose = function () {
             if (!$("phonePairPanel").classList.contains("hidden")) { window.setTimeout(listenForPair, 1500); }
         };
+    }
+
+    function decryptPair(value) {
+        var payload;
+        if (!window.crypto || !window.crypto.subtle) {
+            throw new Error("Secure pairing is not supported by this TV browser.");
+        }
+        payload = bytesFromBase64(value);
+        return window.crypto.subtle.importKey("raw", bytesFromBase64(state.key), "AES-GCM", false, ["decrypt"])
+            .then(function (key) {
+                return window.crypto.subtle.decrypt({ name: "AES-GCM", iv: payload.slice(0, 12) }, key, payload.slice(12));
+            })
+            .then(function (plain) {
+                return JSON.parse(decodeURIComponent(escape(String.fromCharCode.apply(null, new Uint8Array(plain)))));
+            });
     }
 
     function showTvLogin() {
@@ -281,21 +265,9 @@
     }
 
     function megaRequest(action, callback) {
-        var url = api + "?id=" + String(new Date().getTime()) + "&ak=" + appKey +
-            "&sid=" + encodeURIComponent(state.sid);
-        request(url, { method: "POST", body: JSON.stringify([action]) }, function (err, raw) {
-            var result;
-            if (err) { callback(err); return; }
-            try {
-                result = JSON.parse(raw);
-                if (typeof result[0] === "number" && result[0] < 0) {
-                    callback(new Error("MEGA rejected the request (" + result[0] + "). Check the paired session."));
-                    return;
-                }
-                callback(null, result[0]);
-            }
-            catch (parseError) { callback(new Error("MEGA returned an invalid response.")); }
-        });
+        window.MegaLiteAuth.request(action, state.sid).then(function (result) {
+            callback(null, result);
+        }).catch(callback);
     }
 
     function loadNodes() {
@@ -379,7 +351,10 @@
         else if (/\.(ogg|wav)$/i.test(name)) {
             message("This audio format cannot be streamed by the TV browser.", "error");
         }
-        if (/\.(iso|cso)$/i.test(name)) { $("playCloud").classList.remove("hidden"); }
+        if (/\.(iso|cso)$/i.test(name)) {
+            $("playCloud").classList.remove("hidden");
+            startCloud();
+        }
     }
 
     function downloadNode(node, callback) {
@@ -873,7 +848,7 @@
     document.addEventListener("keyup", keyup);
     window.addEventListener("load", function () {
         try {
-            $("tvEmail").focus();
+            beginPairing();
             state.navigationTimer = window.setInterval(pollPhysicalGamepad, 80);
         }
         catch (error) { message(error.message, "error"); }
