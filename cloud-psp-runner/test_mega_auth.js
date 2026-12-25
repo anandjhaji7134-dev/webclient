@@ -61,7 +61,10 @@ function buildEncryptedPrivateKey(jwk) {
 async function loginUsingFixture(version, fixture) {
     const originalFetch = globalThis.fetch;
     let sawAuthentication = false;
-    globalThis.fetch = async function (_url, options) {
+    globalThis.fetch = async function (url, options) {
+        assert.match(url, /^https:\/\/g\.api\.mega\.co\.nz\/cs\?id=\d+&ak=9gETCbhB$/);
+        assert.equal(options.method, "POST");
+        assert.equal(Object.prototype.hasOwnProperty.call(options, "headers"), false);
         const action = JSON.parse(options.body)[0];
         if (action.a === "us0") {
             return { ok: true, json: async function () { return [{ v: version, s: base64url(fixture.salt) }]; } };
@@ -111,8 +114,13 @@ async function loginUsingLegacyBrowser(version, fixture) {
         }];
     };
     function XMLHttpRequest() {}
-    XMLHttpRequest.prototype.open = function () {};
-    XMLHttpRequest.prototype.setRequestHeader = function () {};
+    XMLHttpRequest.prototype.open = function (method, url) {
+        assert.equal(method, "POST");
+        assert.match(url, /^https:\/\/g\.api\.mega\.co\.nz\/cs\?id=\d+&ak=9gETCbhB$/);
+    };
+    XMLHttpRequest.prototype.setRequestHeader = function () {
+        assert.fail("MEGA requests must not set custom headers");
+    };
     XMLHttpRequest.prototype.send = function (body) {
         const action = JSON.parse(body)[0];
         const xhr = this;

@@ -2,6 +2,7 @@
     "use strict";
 
     var api = "https://g.api.mega.co.nz/cs";
+    var appKey = "9gETCbhB";
     var state = {
         topic: "", key: "", sid: "", masterKey: "", path: [], nodes: [], root: null, currentNode: null, selected: 0,
         pairingTimer: null, pairSocket: null, streamSocket: null, audioContext: null, audioAt: 0,
@@ -280,8 +281,9 @@
     }
 
     function megaRequest(action, callback) {
-        var url = api + "?id=" + String(new Date().getTime()) + "&sid=" + encodeURIComponent(state.sid);
-        request(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify([action]) }, function (err, raw) {
+        var url = api + "?id=" + String(new Date().getTime()) + "&ak=" + appKey +
+            "&sid=" + encodeURIComponent(state.sid);
+        request(url, { method: "POST", body: JSON.stringify([action]) }, function (err, raw) {
             var result;
             if (err) { callback(err); return; }
             try {
