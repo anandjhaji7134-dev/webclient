@@ -1,5 +1,7 @@
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
+const fs = require("node:fs");
+const vm = require("node:vm");
 
 require("../webos-lite/mega-auth.js");
 const megaAuth = globalThis.MegaLiteAuth;
@@ -95,6 +97,56 @@ async function loginUsingFixture(version, fixture) {
     }
 }
 
+async function loginUsingLegacyBrowser(version, fixture) {
+    const responses = function (action) {
+        if (action.a === "us0") {
+            return [{ v: version, s: base64url(fixture.salt) }];
+        }
+        assert.equal(action.a, "us");
+        return [{
+            u: fixture.userHandle,
+            k: base64url(aesEncrypt(version === 2 ? fixture.derivedKey.slice(0, 16) : fixture.passwordKey, fixture.masterKey)),
+            privk: base64url(fixture.privateKey),
+            csid: base64url(fixture.sessionMpi)
+        }];
+    };
+    function XMLHttpRequest() {}
+    XMLHttpRequest.prototype.open = function () {};
+    XMLHttpRequest.prototype.setRequestHeader = function () {};
+    XMLHttpRequest.prototype.send = function (body) {
+        const action = JSON.parse(body)[0];
+        const xhr = this;
+        setTimeout(function () {
+            xhr.status = 200;
+            xhr.readyState = 4;
+            xhr.responseText = JSON.stringify(responses(action));
+            xhr.onreadystatechange();
+        }, 0);
+    };
+    const context = {
+        BigInt: undefined,
+        Uint8Array: Uint8Array,
+        Uint32Array: Uint32Array,
+        ArrayBuffer: ArrayBuffer,
+        Promise: Promise,
+        Math: Math,
+        Date: Date,
+        JSON: JSON,
+        escape: escape,
+        encodeURIComponent: encodeURIComponent,
+        decodeURIComponent: decodeURIComponent,
+        setTimeout: setTimeout,
+        crypto: crypto.webcrypto,
+        XMLHttpRequest: XMLHttpRequest,
+        btoa: function (value) { return Buffer.from(value, "binary").toString("base64"); },
+        atob: function (value) { return Buffer.from(value, "base64").toString("binary"); }
+    };
+    vm.runInNewContext(fs.readFileSync(require.resolve("../webos-lite/mega-auth.js"), "utf8"), context);
+    const result = await context.MegaLiteAuth.login(fixture.email, fixture.password, "");
+    assert.equal(result.sid, base64url(fixture.session.slice(0, 43)));
+    assert.equal(result.masterKey, base64url(fixture.masterKey));
+}
+
 async function main() {
     const hex = function (value) { return new Uint8Array(value.match(/../g).map(function (byte) { return parseInt(byte, 16); })); };
     assert.equal(
@@ -141,6 +193,28 @@ async function main() {
     assert.deepEqual(Buffer.from(decryptedMaster), masterKey);
     const privateFromDecryptedMaster = await megaAuth._test.decryptEcb(decryptedMaster, fixture.privateKey);
     assert.deepEqual(Buffer.from(privateFromDecryptedMaster), buildEncryptedPrivateKey(jwk));
+    const oldBrowserContext = {
+        BigInt: undefined,
+        Uint8Array: Uint8Array,
+        Uint32Array: Uint32Array,
+        ArrayBuffer: ArrayBuffer,
+        Promise: Promise,
+        Math: Math,
+        Date: Date,
+        JSON: JSON,
+        escape: escape,
+        decodeURIComponent: decodeURIComponent,
+        btoa: function (value) { return Buffer.from(value, "binary").toString("base64"); },
+        atob: function (value) { return Buffer.from(value, "base64").toString("binary"); }
+    };
+    vm.runInNewContext(fs.readFileSync(require.resolve("../webos-lite/mega-auth.js"), "utf8"), oldBrowserContext);
+    const oldBrowserPlaintext = oldBrowserContext.MegaLiteAuth._test.rawRsaDecrypt(
+        base64url(fixture.sessionMpi),
+        new Uint8Array(buildEncryptedPrivateKey(jwk))
+    );
+    assert.deepEqual(Buffer.from(oldBrowserPlaintext), fixture.session);
+    await loginUsingLegacyBrowser(2, fixture);
+    await loginUsingLegacyBrowser(1, fixture);
     await loginUsingFixture(2, fixture);
     await loginUsingFixture(1, fixture);
     console.log("MEGA AES, legacy password, PBKDF2, AES-ECB, and RSA session tests passed");

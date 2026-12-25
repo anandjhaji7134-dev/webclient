@@ -58,6 +58,8 @@
         if (state.pairSocket) { state.pairSocket.close(); state.pairSocket = null; }
         state.topic = "mega-tv-pair-" + base64url(topicBytes);
         state.key = base64url(keyBytes);
+        $("tvLoginPanel").classList.add("hidden");
+        $("phonePairPanel").classList.remove("hidden");
         $("pairTopic").value = state.topic;
         var url = "https://anandjhaji7134-dev.github.io/webclient/pair.html#topic=" +
             encodeURIComponent(state.topic) + "&key=" + encodeURIComponent(state.key);
@@ -66,7 +68,7 @@
         listenForPair();
         if (state.pairingTimer) { window.clearTimeout(state.pairingTimer); }
         state.pairingTimer = window.setTimeout(function () {
-            if (!$("signin").classList.contains("hidden")) {
+            if (!$("phonePairPanel").classList.contains("hidden")) {
                 if (state.pairSocket) { state.pairSocket.close(); state.pairSocket = null; }
                 message("Pairing code expired. Create a new code to continue.", "error");
             }
@@ -204,11 +206,47 @@
             catch (parseError) { message("The pairing service returned an invalid message.", "error"); }
         };
         socket.onerror = function () {
-            if (!$("signin").classList.contains("hidden")) { message("Waiting for the phone pairing service…", "error"); }
+            if (!$("phonePairPanel").classList.contains("hidden")) { message("Waiting for the phone pairing service…", "error"); }
         };
         socket.onclose = function () {
-            if (!$("signin").classList.contains("hidden")) { window.setTimeout(listenForPair, 1500); }
+            if (!$("phonePairPanel").classList.contains("hidden")) { window.setTimeout(listenForPair, 1500); }
         };
+    }
+
+    function showTvLogin() {
+        if (state.pairSocket) { state.pairSocket.close(); state.pairSocket = null; }
+        if (state.pairingTimer) { window.clearTimeout(state.pairingTimer); state.pairingTimer = null; }
+        $("phonePairPanel").classList.add("hidden");
+        $("tvLoginPanel").classList.remove("hidden");
+        $("tvEmail").focus();
+        message("");
+    }
+
+    function loginOnTv(event) {
+        var email = $("tvEmail").value;
+        var password = $("tvPassword").value;
+        var pin = $("tvMfa").value.replace(/\s/g, "");
+        var submit = $("tvLoginSubmit");
+        event.preventDefault();
+        if (!window.MegaLiteAuth || typeof window.MegaLiteAuth.login !== "function") {
+            message("MEGA login is unavailable. Restart the app or use phone pairing.", "error");
+            return;
+        }
+        if (!window.crypto || !window.crypto.subtle) {
+            message("This TV browser does not provide the secure cryptography required for MEGA login. Use phone pairing instead.", "error");
+            return;
+        }
+        submit.disabled = true;
+        message("Signing in securely to MEGA…", "success");
+        window.MegaLiteAuth.login(email, password, pin).then(function (session) {
+            acceptPair(session);
+        }).catch(function (error) {
+            message("MEGA sign-in failed: " + error.message, "error");
+        }).then(function () {
+            $("tvPassword").value = "";
+            $("tvMfa").value = "";
+            submit.disabled = false;
+        });
     }
 
     function acceptPair(data) {
@@ -674,6 +712,22 @@
             event.preventDefault();
             return;
         }
+        if (!$("signin").classList.contains("hidden") &&
+                (event.keyCode === 38 || event.keyCode === 40)) {
+            moveSignInFocus(event.keyCode === 40 ? 1 : -1);
+            event.preventDefault();
+            return;
+        }
+        if (!$("signin").classList.contains("hidden") && event.keyCode === 13) {
+            if (document.activeElement && document.activeElement.tagName === "BUTTON") {
+                document.activeElement.click();
+            }
+            else if (document.activeElement && document.activeElement.form === $("tvLoginForm")) {
+                loginOnTv({ preventDefault: function () {} });
+            }
+            event.preventDefault();
+            return;
+        }
         if (state.streamSocket && state.streamSocket.readyState === 1 &&
                 (event.keyCode === 13 || event.keyCode === 37 || event.keyCode === 38 ||
                     event.keyCode === 39 || event.keyCode === 40)) {
@@ -698,6 +752,23 @@
             list.children[state.selected].click();
             event.preventDefault();
         }
+    }
+
+    function moveSignInFocus(direction) {
+        var controls = Array.prototype.slice.call(document.querySelectorAll("#signin input, #signin button")).filter(function (control) {
+            var parent = control;
+            while (parent && parent !== $("signin")) {
+                if (parent.classList && parent.classList.contains("hidden")) { return false; }
+                parent = parent.parentNode;
+            }
+            return !control.disabled;
+        });
+        var active = document.activeElement;
+        var index = controls.indexOf(active);
+        if (!controls.length) { return; }
+        if (index < 0) { index = direction > 0 ? -1 : 0; }
+        index = (index + direction + controls.length) % controls.length;
+        controls[index].focus();
     }
 
     function sendCloudInput() {
@@ -778,6 +849,9 @@
     }
 
     $("refreshPair").onclick = beginPairing;
+    $("showPhonePairing").onclick = beginPairing;
+    $("showTvLogin").onclick = showTvLogin;
+    $("tvLoginForm").onsubmit = loginOnTv;
     $("up").onclick = function () { if (state.path.length) { state.path.pop(); renderNodes(); } };
     $("playCloud").onclick = startCloud;
     $("logout").onclick = function () {
@@ -797,7 +871,7 @@
     document.addEventListener("keyup", keyup);
     window.addEventListener("load", function () {
         try {
-            beginPairing();
+            $("tvEmail").focus();
             state.navigationTimer = window.setInterval(pollPhysicalGamepad, 80);
         }
         catch (error) { message(error.message, "error"); }
