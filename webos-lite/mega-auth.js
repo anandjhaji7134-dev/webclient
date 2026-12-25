@@ -206,7 +206,6 @@
         if (typeof root.fetch === "function") {
             return root.fetch(url, {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
                 mode: "cors",
                 credentials: "omit",
                 cache: "no-store",
@@ -220,7 +219,6 @@
             var xhr = new root.XMLHttpRequest();
             xhr.open("POST", url, true);
             xhr.timeout = 30000;
-            xhr.setRequestHeader("Content-Type", "application/json");
             xhr.onreadystatechange = function () {
                 if (xhr.readyState !== 4) { return; }
                 if (xhr.status < 200 || xhr.status >= 300) {
@@ -237,7 +235,8 @@
     }
 
     function apiRequest(action) {
-        var url = "https://g.api.mega.co.nz/cs?id=" + String(new Date().getTime()) + Math.floor(Math.random() * 1000);
+        var url = "https://g.api.mega.co.nz/cs?id=" + String(new Date().getTime()) +
+            Math.floor(Math.random() * 1000) + "&ak=9gETCbhB";
         return requestJson(url, JSON.stringify([action])).then(function (result) {
             var value = result && result[0];
             if (typeof value === "number" && value < 0) {
