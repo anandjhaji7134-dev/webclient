@@ -194,19 +194,51 @@
         catch (error) { return binary; }
     }
 
+    function encodeUtf8(value) {
+        var encoded = unescape(encodeURIComponent(value));
+        var bytes = new Uint8Array(encoded.length);
+        var i;
+        for (i = 0; i < encoded.length; i++) { bytes[i] = encoded.charCodeAt(i); }
+        return bytes;
+    }
+
+    function requestJson(url, body) {
+        if (typeof root.fetch === "function") {
+            return root.fetch(url, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                mode: "cors",
+                credentials: "omit",
+                cache: "no-store",
+                body: body
+            }).then(function (response) {
+                if (!response.ok) { throw new Error("MEGA API request failed (HTTP " + response.status + ")."); }
+                return response.json();
+            });
+        }
+        return new Promise(function (resolve, reject) {
+            var xhr = new root.XMLHttpRequest();
+            xhr.open("POST", url, true);
+            xhr.timeout = 30000;
+            xhr.setRequestHeader("Content-Type", "application/json");
+            xhr.onreadystatechange = function () {
+                if (xhr.readyState !== 4) { return; }
+                if (xhr.status < 200 || xhr.status >= 300) {
+                    reject(new Error("MEGA API request failed (HTTP " + xhr.status + ")."));
+                    return;
+                }
+                try { resolve(JSON.parse(xhr.responseText)); }
+                catch (error) { reject(new Error("MEGA returned an invalid API response.")); }
+            };
+            xhr.onerror = function () { reject(new Error("Could not connect to MEGA. Check the TV's network connection.")); };
+            xhr.ontimeout = function () { reject(new Error("MEGA login timed out. Check the TV's network connection.")); };
+            xhr.send(body);
+        });
+    }
+
     function apiRequest(action) {
         var url = "https://g.api.mega.co.nz/cs?id=" + String(new Date().getTime()) + Math.floor(Math.random() * 1000);
-        return fetch(url, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            mode: "cors",
-            credentials: "omit",
-            cache: "no-store",
-            body: JSON.stringify([action])
-        }).then(function (response) {
-            if (!response.ok) { throw new Error("MEGA API request failed (HTTP " + response.status + ")."); }
-            return response.json();
-        }).then(function (result) {
+        return requestJson(url, JSON.stringify([action])).then(function (result) {
             var value = result && result[0];
             if (typeof value === "number" && value < 0) {
                 var detail = value === -26 ? "Multi-factor authentication is required; enter your six-digit code." :
@@ -267,54 +299,173 @@
         return values;
     }
 
-    function bytesToBigInt(bytes) {
-        var result = BigInt(0);
-        var radix = BigInt(256);
+    var LIMB_BITS = 15;
+    var LIMB_BASE = 32768;
+    var LIMB_MASK = LIMB_BASE - 1;
+
+    function trimLimbs(value) {
+        while (value.length > 1 && value[value.length - 1] === 0) { value.pop(); }
+        return value;
+    }
+
+    function bytesToLimbs(bytes) {
+        var result = [0];
         var i;
-        for (i = 0; i < bytes.length; i++) { result = result * radix + BigInt(bytes[i]); }
-        return result;
-    }
-
-    function bigIntBitLength(value) {
-        var length = 0;
-        while (value > BigInt(0)) {
-            value >>= BigInt(1);
-            length++;
+        var bit;
+        var carry;
+        for (i = 0; i < bytes.length; i++) {
+            carry = bytes[i];
+            for (bit = 0; bit < result.length; bit++) {
+                carry += result[bit] * 256;
+                result[bit] = carry & LIMB_MASK;
+                carry = Math.floor(carry / LIMB_BASE);
+            }
+            if (carry) { result.push(carry); }
         }
-        return length;
+        return trimLimbs(result);
     }
 
-    function bigIntToBytes(value, length) {
+    function limbsToBytes(value, length) {
+        var source = value.slice();
         var result = new Uint8Array(length);
-        var mask = BigInt(255);
         var index;
-        for (index = length - 1; index >= 0 && value > BigInt(0); index--) {
-            result[index] = Number(value & mask);
-            value >>= BigInt(8);
+        var carry;
+        var i;
+        for (index = length - 1; index >= 0; index--) {
+            carry = 0;
+            for (i = source.length - 1; i >= 0; i--) {
+                var combined = carry * LIMB_BASE + source[i];
+                source[i] = Math.floor(combined / 256);
+                carry = combined % 256;
+            }
+            result[index] = carry;
+            trimLimbs(source);
         }
-        if (value !== BigInt(0)) { throw new Error("RSA plaintext exceeds its modulus."); }
+        if (source.length !== 1 || source[0] !== 0) { throw new Error("RSA plaintext exceeds its modulus."); }
         return result;
     }
 
-    function modularPower(base, exponent, modulus) {
-        var result = BigInt(1);
-        base %= modulus;
-        while (exponent > BigInt(0)) {
-            if (exponent & BigInt(1)) { result = result * base % modulus; }
-            exponent >>= BigInt(1);
-            if (exponent) { base = base * base % modulus; }
+    function compareLimbs(left, right) {
+        var i;
+        if (left.length !== right.length) { return left.length < right.length ? -1 : 1; }
+        for (i = left.length - 1; i >= 0; i--) {
+            if (left[i] !== right[i]) { return left[i] < right[i] ? -1 : 1; }
         }
+        return 0;
+    }
+
+    function subtractLimbs(left, right) {
+        var result = [];
+        var borrow = 0;
+        var i;
+        for (i = 0; i < left.length; i++) {
+            var value = left[i] - (right[i] || 0) - borrow;
+            if (value < 0) { value += LIMB_BASE; borrow = 1; }
+            else { borrow = 0; }
+            result[i] = value;
+        }
+        return trimLimbs(result);
+    }
+
+    function doubleModulo(value, modulus) {
+        var result = [];
+        var carry = 0;
+        var i;
+        for (i = 0; i < modulus.length; i++) {
+            var doubled = (value[i] || 0) * 2 + carry;
+            result[i] = doubled & LIMB_MASK;
+            carry = doubled >>> LIMB_BITS;
+        }
+        if (carry) { result.push(carry); }
+        result = trimLimbs(result);
+        if (compareLimbs(result, modulus) >= 0) { result = subtractLimbs(result, modulus); }
         return result;
+    }
+
+    function negativeInverse(value) {
+        var candidate;
+        for (candidate = 1; candidate < LIMB_BASE; candidate += 2) {
+            if ((value * candidate) % LIMB_BASE === 1) { return LIMB_BASE - candidate; }
+        }
+        throw new Error("MEGA returned an invalid RSA modulus.");
+    }
+
+    function montgomeryMultiply(left, right, modulus, inverse, size) {
+        var product = [];
+        var i;
+        var j;
+        var carry;
+        for (i = 0; i < size; i++) {
+            carry = 0;
+            for (j = 0; j < size; j++) {
+                var multiply = (product[i + j] || 0) + (left[i] || 0) * (right[j] || 0) + carry;
+                product[i + j] = multiply & LIMB_MASK;
+                carry = Math.floor(multiply / LIMB_BASE);
+            }
+            j = i + size;
+            while (carry) {
+                var sum = (product[j] || 0) + carry;
+                product[j] = sum & LIMB_MASK;
+                carry = Math.floor(sum / LIMB_BASE);
+                j++;
+            }
+        }
+        for (i = 0; i < size; i++) {
+            var factor = ((product[i] || 0) * inverse) & LIMB_MASK;
+            carry = 0;
+            for (j = 0; j < size; j++) {
+                var reduced = (product[i + j] || 0) + factor * modulus[j] + carry;
+                product[i + j] = reduced & LIMB_MASK;
+                carry = Math.floor(reduced / LIMB_BASE);
+            }
+            j = i + size;
+            while (carry) {
+                var add = (product[j] || 0) + carry;
+                product[j] = add & LIMB_MASK;
+                carry = Math.floor(add / LIMB_BASE);
+                j++;
+            }
+        }
+        var result = trimLimbs(product.slice(size, size * 2 + 1));
+        while (compareLimbs(result, modulus) >= 0) { result = subtractLimbs(result, modulus); }
+        return result;
+    }
+
+    function rsaModularPower(baseBytes, exponentBytes, modulusBytes) {
+        var modulus = bytesToLimbs(modulusBytes);
+        var base = bytesToLimbs(baseBytes);
+        var size = modulus.length;
+        var inverse = negativeInverse(modulus[0]);
+        var one = [1];
+        var rSquared;
+        var result;
+        var bits;
+        var i;
+        if (!(modulus[0] & 1)) { throw new Error("MEGA returned an invalid RSA modulus."); }
+        if (compareLimbs(base, modulus) >= 0) { throw new Error("The encrypted MEGA session is outside the RSA modulus."); }
+        while (base.length < size) { base.push(0); }
+        for (i = 0; i < size * LIMB_BITS; i++) { one = doubleModulo(one, modulus); }
+        result = one;
+        rSquared = one;
+        for (i = 0; i < size * LIMB_BITS; i++) { rSquared = doubleModulo(rSquared, modulus); }
+        base = montgomeryMultiply(base, rSquared, modulus, inverse, size);
+        bits = exponentBytes.length * 8;
+        for (i = 0; i < bits; i++) {
+            result = montgomeryMultiply(result, result, modulus, inverse, size);
+            var byteIndex = Math.floor(i / 8);
+            var bitIndex = 7 - (i % 8);
+            if ((exponentBytes[byteIndex] >> bitIndex) & 1) {
+                result = montgomeryMultiply(result, base, modulus, inverse, size);
+            }
+        }
+        return limbsToBytes(montgomeryMultiply(result, [1], modulus, inverse, size), modulusBytes.length);
     }
 
     function rawRsaDecrypt(ciphertext, privateKey) {
-        if (typeof BigInt !== "function") { throw new Error("This phone browser needs BigInt support to decrypt the MEGA session."); }
         var parts = parsePrivateKey(privateKey);
-        var q = bytesToBigInt(parts[0]);
-        var p = bytesToBigInt(parts[1]);
-        var d = bytesToBigInt(parts[2]);
-        var u = bytesToBigInt(parts[3]);
-        var n = p * q;
+        var q = bytesToLimbs(parts[0]);
+        var p = bytesToLimbs(parts[1]);
+        var modulus = multiplyLimbs(p, q);
         var encrypted = fromBase64(ciphertext);
         var bitCount;
         var cipherBytes;
@@ -323,13 +474,10 @@
         bitCount = encrypted[0] * 256 + encrypted[1];
         cipherBytes = Math.ceil(bitCount / 8);
         if (!bitCount || cipherBytes !== encrypted.length - 2) { throw new Error("MEGA returned a malformed encrypted session."); }
-        if (bigIntBitLength(p) < 1001 || bigIntBitLength(q) < 1001 || bigIntBitLength(d) < 2001 ||
-                bigIntBitLength(u) < 1001 || q * u % p !== BigInt(1)) {
+        if (parts[0].length < 125 || parts[1].length < 125 || parts[2].length < 250 || parts[3].length < 125) {
             throw new Error("MEGA returned an invalid RSA private key.");
         }
-        var encryptedNumber = bytesToBigInt(encrypted.slice(2));
-        if (encryptedNumber >= n) { throw new Error("The encrypted MEGA session is outside the RSA modulus."); }
-        plain = bigIntToBytes(modularPower(encryptedNumber, d, n), Math.ceil(bigIntBitLength(n) / 8));
+        plain = rsaModularPower(encrypted.slice(2), parts[2], limbsToBytes(modulus, 256));
         if (plain.length > 1 && plain[1] !== 0) {
             var padded = new Uint8Array(plain.length + 1);
             padded.set(plain, 1);
@@ -337,6 +485,29 @@
         }
         if (plain.length < 2) { throw new Error("The decrypted MEGA session is truncated."); }
         return plain.slice(2);
+    }
+
+    function multiplyLimbs(left, right) {
+        var result = [];
+        var i;
+        var j;
+        var carry;
+        for (i = 0; i < left.length; i++) {
+            carry = 0;
+            for (j = 0; j < right.length; j++) {
+                var value = (result[i + j] || 0) + left[i] * right[j] + carry;
+                result[i + j] = value & LIMB_MASK;
+                carry = Math.floor(value / LIMB_BASE);
+            }
+            j = i + right.length;
+            while (carry) {
+                var sum = (result[j] || 0) + carry;
+                result[j] = sum & LIMB_MASK;
+                carry = Math.floor(sum / LIMB_BASE);
+                j++;
+            }
+        }
+        return trimLimbs(result);
     }
 
     function login(email, password, pin) {
@@ -352,7 +523,7 @@
             if (version === 2) {
                 if (!account.s) { throw new Error("MEGA did not return the password salt for this account."); }
                 var salt = fromBase64(account.s);
-                var passwordBytes = new TextEncoder().encode(password);
+                var passwordBytes = encodeUtf8(password);
                 authHashPromise = root.crypto.subtle.importKey("raw", passwordBytes, "PBKDF2", false, ["deriveBits"])
                     .then(function (baseKey) {
                         return root.crypto.subtle.deriveBits({

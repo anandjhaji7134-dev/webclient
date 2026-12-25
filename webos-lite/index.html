@@ -15,16 +15,32 @@
     </header>
     <div id="notice" class="notice" role="status" aria-live="polite"></div>
     <section id="signin" class="panel">
-      <h2>Connect your MEGA drive</h2>
-      <p>Pair this TV with your phone. The pairing key stays in the URL fragment and is never sent to the pairing service.</p>
-      <div class="pair-codes">
-        <div><canvas id="pairQr" width="240" height="240"></canvas><p>Scan to pair this TV</p></div>
-        <div><canvas id="registerQr" width="200" height="200"></canvas><p>Create a MEGA account</p></div>
+      <div id="tvLoginPanel" class="signin-panel">
+        <h2>Sign in to MEGA on this TV</h2>
+        <p>Your password is sent only to MEGA over HTTPS and is not saved on this TV.</p>
+        <form id="tvLoginForm" autocomplete="off">
+          <label for="tvEmail">MEGA email</label>
+          <input id="tvEmail" name="username" type="email" autocomplete="off" required>
+          <label for="tvPassword">Password</label>
+          <input id="tvPassword" name="password" type="password" autocomplete="new-password" required>
+          <label for="tvMfa">Two-factor code (if enabled)</label>
+          <input id="tvMfa" name="one-time-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8">
+          <button id="tvLoginSubmit" type="submit">Sign in</button>
+        </form>
+        <p class="hint">If typing with the remote is difficult, <button id="showPhonePairing" class="link-button" type="button">pair with your phone instead</button>.</p>
       </div>
-      <label for="pairTopic">Pairing topic</label>
-      <input id="pairTopic" type="text" readonly>
-      <button id="refreshPair" type="button">Create new pairing code</button>
-      <p class="hint">Pairing codes expire after five minutes. Only pair on a trusted network.</p>
+      <div id="phonePairPanel" class="signin-panel hidden">
+        <h2>Pair this TV with your phone</h2>
+        <p>The pairing key stays in the QR URL fragment and is never sent to the pairing service.</p>
+        <div class="pair-codes">
+          <div><canvas id="pairQr" width="240" height="240"></canvas><p>Scan to pair this TV</p></div>
+          <div><canvas id="registerQr" width="200" height="200"></canvas><p>Create a MEGA account</p></div>
+        </div>
+        <label for="pairTopic">Pairing topic</label>
+        <input id="pairTopic" type="text" readonly>
+        <button id="refreshPair" type="button">Create new pairing code</button>
+        <p class="hint">Pairing codes expire after five minutes. <button id="showTvLogin" class="link-button" type="button">Use TV login instead</button></p>
+      </div>
     </section>
     <section id="drive" class="panel hidden">
       <div class="crumbs"><button id="up" type="button">Up</button><span id="path">Drive</span></div>
@@ -40,6 +56,7 @@
     </section>
   </main>
   <script src="qr.js"></script>
+  <script src="mega-auth.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
